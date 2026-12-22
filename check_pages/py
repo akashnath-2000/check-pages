@@ -1,0 +1,84 @@
+"""Web Page Quality Checker.
+
+Scans a folder of .html files and reports common content problems:
+  - missing or empty <title>
+  - missing meta description
+  - images without alt text
+  - empty links (no text)
+
+Usage:
+    python check_pages.py . report.csv
+"""
+import csv
+import sys
+from html.parser import HTMLParser
+from pathlib import Path
+
+
+class PageParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.title = ""
+        self.in_title = False
+        self.description = ""
+        self.images_missing_alt = 0
+        self.empty_links = 0
+        self._link_text = None
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "title":
+            self.in_title = True
+        elif tag == "meta" and a.get("name", "").lower() == "description":
+            self.description = (a.get("content") or "").strip()
+        elif tag == "img" and not (a.get("alt") or "").strip():
+            self.images_missing_alt += 1
+        elif tag == "a":
+            self._link_text = ""
+
+    def handle_endtag(self, tag):
+        if tag == "title":
+            self.in_title = False
+        elif tag == "a" and self._link_text is not None:
+            if not self._link_text.strip():
+                self.empty_links += 1
+            self._link_text = None
+
+    def handle_data(self, data):
+        if self.in_title:
+            self.title += data
+        if self._link_text is not None:
+            self._link_text += data
+
+
+def check_page(path):
+    parser = PageParser()
+    parser.feed(path.read_text(encoding="utf-8"))
+    issues = []
+    if not parser.title.strip():
+        issues.append("missing title")
+    if not parser.description:
+        issues.append("missing meta description")
+    if parser.images_missing_alt:
+        issues.append(f"{parser.images_missing_alt} image(s) without alt text")
+    if parser.empty_links:
+        issues.append(f"{parser.empty_links} empty link(s)")
+    return {"file": path.name, "status": "FAIL" if issues else "PASS",
+            "issues": "; ".join(issues)}
+
+
+def main(folder, output):
+    rows = [check_page(p) for p in sorted(Path(folder).glob("*.html"))]
+    with open(output, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=["file", "status", "issues"])
+        writer.writeheader()
+        writer.writerows(rows)
+    failed = sum(r["status"] == "FAIL" for r in rows)
+    print(f"Checked {len(rows)} pages, {failed} with issues -> {output}")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3:
+        print("Usage: python check_pages.py <folder> <report.csv>")
+        sys.exit(1)
+    main(sys.argv[1], sys.argv[2])
